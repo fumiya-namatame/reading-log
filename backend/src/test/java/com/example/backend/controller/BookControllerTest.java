@@ -1,15 +1,18 @@
 package com.example.backend.controller;
 
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -22,11 +25,15 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithAnonymousUser;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import com.example.backend.config.SecurityConfig;
 import com.example.backend.dto.BookRequest;
 import com.example.backend.entity.Book;
 import com.example.backend.service.BookService;
@@ -35,8 +42,15 @@ import com.example.backend.service.BookService;
  * BookController のテスト。
  * Web まわりだけを起動し、BookService はモックに差し替えて、
  * URL・ステータスコード・JSON の形が正しいかを確認する。
+ *
+ * セキュリティ:
+ * - @WebMvcTest は自分で作った @Configuration を読み込まないので、@Import で本番と同じ SecurityConfig を使う
+ * - @WithMockUser で、各テストを「ログイン済みのユーザー」として実行する（@Nested の内側にも引き継がれる）
+ * - ログインしていないときの動きは、下の「認証」クラスで確かめる
  */
 @WebMvcTest(BookController.class)
+@Import(SecurityConfig.class)
+@WithMockUser
 class BookControllerTest {
 
     /** 実際にサーバーを立てずに HTTP リクエストを送れる道具 */
@@ -46,6 +60,54 @@ class BookControllerTest {
     /** Spring に登録される BookService を偽物に差し替える */
     @MockitoBean
     private BookService bookService;
+
+    /**
+     * ログインしていないときと、HTTP Basic 認証で実際にログインしたときの動きを確かめる。
+     * @WithAnonymousUser で、クラスに付けた @WithMockUser を上書きして「未ログイン」にする。
+     * httpBasic() を使うテストは、SecurityConfig の固定ユーザー（application.properties の値）で本当に照合される。
+     */
+    @Nested
+    @WithAnonymousUser
+    class 認証 {
+
+        @Test
+        void 認証情報なしでGETすると401になりBasic認証を求めるヘッダーが付く() throws Exception {
+            mockMvc.perform(get("/api/books"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(header().string("WWW-Authenticate", startsWith("Basic")));
+
+            verify(bookService, never()).search(any());
+        }
+
+        @Test
+        void 正しいIDとパスワードなら200になる() throws Exception {
+            when(bookService.search(null)).thenReturn(List.of());
+
+            mockMvc.perform(get("/api/books").with(httpBasic("demo", "demo-password")))
+                    .andExpect(status().isOk());
+        }
+
+        @Test
+        void パスワードが違うと401になる() throws Exception {
+            mockMvc.perform(get("/api/books").with(httpBasic("demo", "wrong-password")))
+                    .andExpect(status().isUnauthorized());
+
+            verify(bookService, never()).search(any());
+        }
+
+        @Test
+        void 認証情報なしでPOSTすると401になりServiceは呼ばれない() throws Exception {
+            // CSRF を外しているので 403 ではなく、認証の確認で止まって 401 になる
+            mockMvc.perform(post("/api/books")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                            {"title": "こころ", "author": "", "finishedDate": "", "review": ""}
+                            """))
+                    .andExpect(status().isUnauthorized());
+
+            verify(bookService, never()).create(any());
+        }
+    }
 
     @Nested
     class GET_一覧取得 {
