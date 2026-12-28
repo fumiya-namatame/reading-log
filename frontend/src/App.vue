@@ -1,13 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import BookForm from './components/BookForm.vue'
 import BookList from './components/BookList.vue'
 import BookSearch from './components/BookSearch.vue'
+import LoginForm from './components/LoginForm.vue'
+import { useAuth } from './composables/useAuth'
 import { useBooks } from './composables/useBooks'
 import type { Book, BookInput } from './types/book'
 
-const { books, addBook, editBook, removeBook, errorMessage, isLoading, isSaving, loadBookList } =
-  useBooks()
+const { isLoggedIn, isLoggingIn, loginError, login, logout, handleUnauthorized } = useAuth()
+const {
+  books,
+  addBook,
+  editBook,
+  removeBook,
+  errorMessage,
+  isLoading,
+  isSaving,
+  loadBookList,
+  resetBooks,
+} = useBooks({
+  // API が 401 を返したら（ID・パスワードが使えなくなったら）、ログイン画面に戻す
+  onUnauthorized: handleUnauthorized,
+})
 const bookForm = useTemplateRef('bookForm')
 
 /** 編集中の本（null なら、フォームは追加用） */
@@ -21,9 +36,19 @@ const emptyMessage = computed(() =>
   searchKeyword.value === '' ? 'まだ本が登録されていません' : '条件に合う本が見つかりませんでした',
 )
 
-// 画面を表示したら、本の一覧をバックエンドから取得する
-onMounted(() => {
-  loadBookList()
+/**
+ * ログインしたら、本の一覧をバックエンドから取得する。
+ * ログアウトしたら（401 でログイン画面に戻ったときも）、一覧・編集中の本・検索語を空に戻す。
+ * 一覧の画面は v-if で消えるので、検索欄やフォームの入力も一緒に消える。
+ */
+watch(isLoggedIn, (loggedIn) => {
+  if (loggedIn) {
+    loadBookList()
+    return
+  }
+  resetBooks()
+  editingBook.value = null
+  searchKeyword.value = ''
 })
 
 /** 検索語が変わったら、その条件で一覧を取り直す（BookSearch 側で、入力が止まるまで待ってから呼ばれる） */
@@ -81,11 +106,16 @@ async function handleSubmit(input: BookInput): Promise<void> {
 </script>
 
 <template>
-  <header>
+  <header class="header">
     <h1>読書記録</h1>
+    <button v-if="isLoggedIn" type="button" class="logout" @click="logout">ログアウト</button>
   </header>
 
-  <main class="main">
+  <main v-if="!isLoggedIn" class="main">
+    <LoginForm :disabled="isLoggingIn" :error-message="loginError" @submit="login" />
+  </main>
+
+  <main v-else class="main">
     <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
     <!--
       取得中：追加すると、あとから届いた取得結果で上書きされて消えてしまうので、送信を止める
@@ -113,6 +143,17 @@ async function handleSubmit(input: BookInput): Promise<void> {
 </template>
 
 <style scoped>
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
+}
+
+.logout {
+  padding: 0.25rem 1rem;
+}
+
 .main {
   display: flex;
   flex-direction: column;

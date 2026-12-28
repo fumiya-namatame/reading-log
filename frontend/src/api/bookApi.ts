@@ -1,4 +1,5 @@
 import type { Book, BookInput, BookRequest, BookResponse } from '@/types/book'
+import { authFetch } from './authApi'
 
 /** API のレスポンスを画面で使う Book に変換する（null は '' にそろえる） */
 function toBook(response: BookResponse): Book {
@@ -35,6 +36,7 @@ function toRequest(input: BookInput): BookRequest {
  * keyword を指定すると、タイトルか著者にその文字列を含む本だけを取得する。
  * keyword が未指定・空・空白だけのときは全件を取得する。
  * サーバーがエラーを返したときや、通信に失敗したときは例外を投げる。
+ * ログインしていない（401）ときは UnauthorizedError を投げる（ほかの関数も同じ）。
  */
 export async function fetchBooks(keyword?: string): Promise<Book[]> {
   // 前後の空白はバックエンドでも取り除かれるが、空白だけのときに ?keyword= を付けないようにここでも取り除く
@@ -42,7 +44,7 @@ export async function fetchBooks(keyword?: string): Promise<Book[]> {
   // URLSearchParams を使うと、& や # など URL で特別な意味を持つ文字もエスケープされる
   const url =
     trimmed === '' ? '/api/books' : `/api/books?${new URLSearchParams({ keyword: trimmed })}`
-  const response = await fetch(url)
+  const response = await authFetch(url)
 
   // fetch は 4xx / 5xx でも例外にならないので、自分でチェックする
   if (!response.ok) {
@@ -58,7 +60,7 @@ export async function fetchBooks(keyword?: string): Promise<Book[]> {
  * サーバーがエラーを返したとき（入力エラーの 400 など）や、通信に失敗したときは例外を投げる。
  */
 export async function createBook(input: BookInput): Promise<Book> {
-  const response = await fetch('/api/books', {
+  const response = await authFetch('/api/books', {
     method: 'POST',
     // JSON を送ることを伝えないと、バックエンドが本文を読み取れない（415 になる）
     headers: { 'Content-Type': 'application/json' },
@@ -81,7 +83,7 @@ export async function createBook(input: BookInput): Promise<Book> {
  */
 export async function deleteBook(id: string): Promise<void> {
   // ID を URL に埋め込むので、念のため URL で特別な意味を持つ文字（/ や ? など）をエスケープする
-  const response = await fetch(`/api/books/${encodeURIComponent(id)}`, {
+  const response = await authFetch(`/api/books/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   })
 
@@ -98,7 +100,7 @@ export async function deleteBook(id: string): Promise<void> {
  */
 export async function updateBook(id: string, input: BookInput): Promise<Book> {
   // deleteBook と同じく、URL に埋め込む ID はエスケープする
-  const response = await fetch(`/api/books/${encodeURIComponent(id)}`, {
+  const response = await authFetch(`/api/books/${encodeURIComponent(id)}`, {
     method: 'PUT',
     // createBook と同じく、JSON を送ることを伝える
     headers: { 'Content-Type': 'application/json' },

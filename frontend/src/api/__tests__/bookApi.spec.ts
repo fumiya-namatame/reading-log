@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { BookInput, BookResponse } from '@/types/book'
 import { createBook, deleteBook, fetchBooks, updateBook } from '../bookApi'
+import { UnauthorizedError } from '../authApi'
 
 /** fetch をモックにして、指定したステータスと JSON を返すようにする */
 function mockFetch(status: number, body: unknown) {
@@ -426,5 +427,35 @@ describe('updateBook', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
 
     await expect(updateBook(id, input)).rejects.toThrow()
+  })
+})
+
+describe('認証', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  // 認証ヘッダーの付け方は authApi.spec.ts で確かめる。ここでは、どの関数も authFetch を通すことだけを確かめる
+  it.each([
+    ['fetchBooks', () => fetchBooks()],
+    ['createBook', () => createBook({ title: 'こころ', author: '', finishedDate: '', review: '' })],
+    [
+      'updateBook',
+      () => updateBook('a', { title: 'こころ', author: '', finishedDate: '', review: '' }),
+    ],
+    ['deleteBook', () => deleteBook('a')],
+  ])('%s は 401 が返ると UnauthorizedError を投げる', async (_, call) => {
+    mockFetch(401, {})
+
+    await expect(call()).rejects.toBeInstanceOf(UnauthorizedError)
+  })
+
+  it('リクエストに X-Requested-With を付ける（ブラウザのログインダイアログを出さないため）', async () => {
+    const fetchMock = mockFetch(200, [])
+
+    await fetchBooks()
+
+    const init: RequestInit | undefined = fetchMock.mock.calls[0]?.[1]
+    expect(new Headers(init?.headers).get('X-Requested-With')).toBe('XMLHttpRequest')
   })
 })

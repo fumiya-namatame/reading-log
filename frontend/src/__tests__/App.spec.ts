@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { Book } from '@/types/book'
 import { createBook, deleteBook, fetchBooks, updateBook } from '@/api/bookApi'
+import { clearCredentials, login, UnauthorizedError } from '@/api/authApi'
 import App from '../App.vue'
 import BookSearch from '@/components/BookSearch.vue'
 
@@ -12,6 +13,28 @@ vi.mock('@/api/bookApi', () => ({
   deleteBook: vi.fn(),
   updateBook: vi.fn(),
 }))
+
+// ログインの確認もモックにする。UnauthorizedError は本物を使う（useBooks が instanceof で見分けるため）
+vi.mock('@/api/authApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/authApi')>()),
+  login: vi.fn(),
+  clearCredentials: vi.fn(),
+}))
+
+/** ログイン画面でユーザー名とパスワードを入れて送信する */
+async function submitLogin(wrapper: ReturnType<typeof mount<typeof App>>): Promise<void> {
+  await wrapper.find('input[name="username"]').setValue('demo')
+  await wrapper.find('input[name="password"]').setValue('demo-password')
+  await wrapper.find('form').trigger('submit')
+  await flushPromises()
+}
+
+/** App を表示して、ログインまで済ませる（一覧の取得は始まっているが、終わっているとは限らない） */
+async function mountLoggedIn(): Promise<ReturnType<typeof mount<typeof App>>> {
+  const wrapper = mount(App)
+  await submitLogin(wrapper)
+  return wrapper
+}
 
 const existingBooks: Book[] = [
   { id: 'a', title: '羅生門', author: '芥川龍之介', finishedDate: '2026-09-01', review: '' },
@@ -35,6 +58,7 @@ describe('App', () => {
     vi.mocked(createBook).mockResolvedValue({ ...newBook })
     vi.mocked(deleteBook).mockResolvedValue()
     vi.mocked(updateBook).mockResolvedValue({ ...updatedBook })
+    vi.mocked(login).mockResolvedValue(true)
     // console.error の出力でテストログが汚れないように抑止する
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
@@ -43,10 +67,102 @@ describe('App', () => {
     vi.restoreAllMocks()
   })
 
+  describe('ログイン', () => {
+    it('最初はログイン画面を出し、一覧は取得しない', async () => {
+      const wrapper = mount(App)
+      await flushPromises()
+
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+      expect(wrapper.find('input[name="title"]').exists()).toBe(false)
+      expect(wrapper.find('.logout').exists()).toBe(false)
+      expect(fetchBooks).not.toHaveBeenCalled()
+    })
+
+    it('ログインに成功すると、入力したユーザー名とパスワードで確かめ、一覧を取得して表示する', async () => {
+      vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
+      const wrapper = mount(App)
+
+      await submitLogin(wrapper)
+
+      expect(login).toHaveBeenCalledWith({ username: 'demo', password: 'demo-password' })
+      expect(fetchBooks).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('input[name="username"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('羅生門')
+      expect(wrapper.find('.logout').exists()).toBe(true)
+    })
+
+    it('ユーザー名かパスワードが違うと、エラーを出してログイン画面のままにする', async () => {
+      vi.mocked(login).mockResolvedValue(false)
+      const wrapper = mount(App)
+
+      await submitLogin(wrapper)
+
+      expect(wrapper.find('[role="alert"]').text()).toBe('ユーザー名またはパスワードが違います')
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+      expect(fetchBooks).not.toHaveBeenCalled()
+    })
+
+    it('ログインの確認で通信に失敗すると、エラーを出してログイン画面のままにする', async () => {
+      vi.mocked(login).mockRejectedValue(new Error('network error'))
+      const wrapper = mount(App)
+
+      await submitLogin(wrapper)
+
+      expect(wrapper.find('[role="alert"]').text()).toBe('ログインに失敗しました')
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+    })
+
+    it('ログアウトすると、認証情報を捨ててログイン画面に戻り、一覧も消える', async () => {
+      vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
+      const wrapper = await mountLoggedIn()
+
+      await wrapper.find('.logout').trigger('click')
+
+      expect(clearCredentials).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('羅生門')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    })
+
+    it('ログアウトしてもう一度ログインすると、一覧を取得し直す', async () => {
+      const wrapper = await mountLoggedIn()
+      await wrapper.find('.logout').trigger('click')
+
+      await submitLogin(wrapper)
+
+      expect(fetchBooks).toHaveBeenCalledTimes(2)
+    })
+
+    it('一覧の取得で 401 が返ると、ログイン画面に戻り、ログインし直すよう伝える', async () => {
+      vi.mocked(fetchBooks).mockRejectedValue(new UnauthorizedError())
+      const wrapper = await mountLoggedIn()
+
+      expect(clearCredentials).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+      expect(wrapper.find('[role="alert"]').text()).toBe(
+        'ログインが必要です。もう一度ログインしてください',
+      )
+    })
+
+    it('本の追加で 401 が返ると、ログイン画面に戻る', async () => {
+      vi.mocked(createBook).mockRejectedValue(new UnauthorizedError())
+      const wrapper = await mountLoggedIn()
+
+      await wrapper.find('input[name="title"]').setValue('こころ')
+      await wrapper.find('form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.find('input[name="username"]').exists()).toBe(true)
+      expect(wrapper.find('[role="alert"]').text()).toBe(
+        'ログインが必要です。もう一度ログインしてください',
+      )
+    })
+  })
+
   describe('一覧の取得', () => {
     it('表示したときに一覧を取得し、取得した本を表示する', async () => {
       vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
 
       await flushPromises()
 
@@ -63,7 +179,7 @@ describe('App', () => {
           resolveFetch = resolve
         }),
       )
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await wrapper.find('input[name="title"]').setValue('こころ')
 
       expect(wrapper.find('[role="status"]').text()).toBe('読み込み中…')
@@ -81,7 +197,7 @@ describe('App', () => {
 
     it('取得に失敗するとエラーを表示する', async () => {
       vi.mocked(fetchBooks).mockRejectedValue(new Error('network error'))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
 
       await flushPromises()
 
@@ -92,7 +208,7 @@ describe('App', () => {
 
   describe('本の追加', () => {
     it('追加に成功すると一覧に本が表示され、フォームが空になり、エラーは表示されない', async () => {
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
 
       await wrapper.find('input[name="title"]').setValue('こころ')
@@ -107,7 +223,7 @@ describe('App', () => {
 
     it('追加に失敗するとエラーを表示し、フォームの入力を残す', async () => {
       vi.mocked(createBook).mockRejectedValueOnce(new Error('network error'))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
 
       await wrapper.find('input[name="title"]').setValue('こころ')
@@ -126,7 +242,7 @@ describe('App', () => {
           resolveCreate = resolve
         }),
       )
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
 
       await wrapper.find('input[name="title"]').setValue('こころ')
@@ -150,7 +266,7 @@ describe('App', () => {
   describe('本の削除', () => {
     it('削除に成功すると一覧から本が消える', async () => {
       vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
 
       await wrapper.find('.book-item__delete').trigger('click')
@@ -164,7 +280,7 @@ describe('App', () => {
     it('削除に失敗するとエラーを表示し、本は一覧に残る', async () => {
       vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
       vi.mocked(deleteBook).mockRejectedValueOnce(new Error('network error'))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
 
       await wrapper.find('.book-item__delete').trigger('click')
@@ -179,7 +295,7 @@ describe('App', () => {
     /** 既存の本を表示した状態で App を作り、本 a の「編集」を押すところまで済ませる */
     async function mountAndStartEditing(): Promise<ReturnType<typeof mount<typeof App>>> {
       vi.mocked(fetchBooks).mockResolvedValue(structuredClone(existingBooks))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
       await wrapper.find('.book-item__edit').trigger('click')
       return wrapper
@@ -293,7 +409,7 @@ describe('App', () => {
     /** 2 冊表示した状態で App を作る */
     async function mountWithTwoBooks(): Promise<ReturnType<typeof mount<typeof App>>> {
       vi.mocked(fetchBooks).mockResolvedValue(structuredClone([...existingBooks, bookByKawabata]))
-      const wrapper = mount(App)
+      const wrapper = await mountLoggedIn()
       await flushPromises()
       return wrapper
     }

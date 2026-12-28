@@ -1,9 +1,16 @@
 import { ref } from 'vue'
 import type { Book, BookInput } from '@/types/book'
 import { createBook, deleteBook, fetchBooks, updateBook } from '@/api/bookApi'
+import { UnauthorizedError } from '@/api/authApi'
+
+/** useBooks に渡せる設定 */
+export interface UseBooksOptions {
+  /** API が 401 を返したとき（ログインし直しが必要なとき）に呼ばれる */
+  onUnauthorized?: () => void
+}
 
 /** 本の一覧と、それを操作する関数をまとめた composable */
-export function useBooks() {
+export function useBooks(options: UseBooksOptions = {}) {
   // 一覧は loadBookList() でバックエンドから取得するので、最初は空にしておく
   const books = ref<Book[]>([])
   const errorMessage = ref<string | null>(null)
@@ -12,8 +19,17 @@ export function useBooks() {
   /** 本を追加・更新している間だけ true（ボタンの二度押しで同じ本が 2 冊登録されるのなどを防ぐ） */
   const isSaving = ref(false)
 
-  /** 失敗したことをコンソールと画面（errorMessage）に知らせる */
+  /**
+   * 失敗したことをコンソールと画面（errorMessage）に知らせる。
+   * 401（未ログイン）のときは、エラーを表示するかわりに onUnauthorized で呼び出し元に知らせる
+   * （ログイン画面に戻すかどうかは呼び出し元が決める）。
+   */
   function reportError(message: string, error: unknown): void {
+    if (error instanceof UnauthorizedError) {
+      errorMessage.value = null
+      options.onUnauthorized?.()
+      return
+    }
     console.error(message, error)
     errorMessage.value = message
   }
@@ -108,5 +124,26 @@ export function useBooks() {
     }
   }
 
-  return { books, addBook, editBook, removeBook, errorMessage, isLoading, isSaving, loadBookList }
+  /**
+   * 一覧とエラーを空に戻す（ログアウトしたときに、前のユーザーの本を残さないために使う）。
+   * 取得中のものがあれば、その結果は捨てる。
+   */
+  function resetBooks(): void {
+    latestLoadId++
+    books.value = []
+    errorMessage.value = null
+    isLoading.value = false
+  }
+
+  return {
+    books,
+    addBook,
+    editBook,
+    removeBook,
+    errorMessage,
+    isLoading,
+    isSaving,
+    loadBookList,
+    resetBooks,
+  }
 }

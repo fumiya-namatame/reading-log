@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { Book, BookInput } from '@/types/book'
 import { createBook, deleteBook, fetchBooks, updateBook } from '@/api/bookApi'
+import { UnauthorizedError } from '@/api/authApi'
 import { useBooks } from '../useBooks'
 
 // API 通信はモックに差し替え、useBooks のロジックだけを検証する
@@ -410,6 +411,80 @@ describe('useBooks', () => {
       await removeBook('a')
 
       expect(errorMessage.value).toBeNull()
+    })
+  })
+  describe('401（未ログイン）が返ったとき', () => {
+    it('一覧の取得で 401 が返ると、エラーは表示せずに onUnauthorized を呼ぶ', async () => {
+      const onUnauthorized = vi.fn()
+      vi.mocked(fetchBooks).mockRejectedValue(new UnauthorizedError())
+      const { loadBookList, errorMessage, isLoading } = useBooks({ onUnauthorized })
+
+      await loadBookList()
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(1)
+      expect(errorMessage.value).toBeNull()
+      expect(isLoading.value).toBe(false)
+    })
+
+    it('追加・更新・削除で 401 が返っても、onUnauthorized を呼ぶ', async () => {
+      const onUnauthorized = vi.fn()
+      vi.mocked(createBook).mockRejectedValue(new UnauthorizedError())
+      vi.mocked(updateBook).mockRejectedValue(new UnauthorizedError())
+      vi.mocked(deleteBook).mockRejectedValue(new UnauthorizedError())
+      const { addBook, editBook, removeBook, errorMessage } = useBooks({ onUnauthorized })
+
+      await expect(addBook(input)).resolves.toBe(false)
+      await expect(editBook('a', input)).resolves.toBe(false)
+      await removeBook('a')
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(3)
+      expect(errorMessage.value).toBeNull()
+    })
+
+    it('401 以外のエラーでは onUnauthorized を呼ばず、エラーを表示する', async () => {
+      const onUnauthorized = vi.fn()
+      vi.mocked(fetchBooks).mockRejectedValue(new Error('network error'))
+      const { loadBookList, errorMessage } = useBooks({ onUnauthorized })
+
+      await loadBookList()
+
+      expect(onUnauthorized).not.toHaveBeenCalled()
+      expect(errorMessage.value).toBe('本の一覧の取得に失敗しました')
+    })
+
+    it('onUnauthorized を渡していなくても、例外にはならない', async () => {
+      vi.mocked(fetchBooks).mockRejectedValue(new UnauthorizedError())
+      const { loadBookList } = useBooks()
+
+      await expect(loadBookList()).resolves.toBeUndefined()
+    })
+  })
+
+  describe('resetBooks', () => {
+    it('一覧とエラーメッセージを空に戻す', async () => {
+      const { books, errorMessage, removeBook, resetBooks } = await useBooksWithExistingBooks()
+      vi.mocked(deleteBook).mockRejectedValueOnce(new Error('network error'))
+      await removeBook('a')
+
+      resetBooks()
+
+      expect(books.value).toEqual([])
+      expect(errorMessage.value).toBeNull()
+    })
+
+    it('取得中に呼ぶと読み込み中が終わり、あとから届いた取得結果は捨てる', async () => {
+      const deferred = createDeferred<Book[]>()
+      vi.mocked(fetchBooks).mockReturnValue(deferred.promise)
+      const { books, isLoading, loadBookList, resetBooks } = useBooks()
+      const loading = loadBookList()
+
+      resetBooks()
+      expect(isLoading.value).toBe(false)
+
+      deferred.resolve(structuredClone(existingBooks))
+      await loading
+      expect(books.value).toEqual([])
+      expect(isLoading.value).toBe(false)
     })
   })
 })
