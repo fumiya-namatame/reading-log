@@ -42,6 +42,14 @@ export function useBooks(options: UseBooksOptions = {}) {
   let latestLoadId = 0
 
   /**
+   * resetBooks を呼んだ回数（ログアウトするたびに増える番号）。
+   * 追加・更新・削除は始めたときの番号を覚えておき、通信が終わったときに番号が変わっていたら
+   * 結果（一覧の変更・エラー表示・401 の通知・保存中の解除）をすべて捨てる。
+   * ログアウト前に送ったリクエストが、ログインし直したあとの画面を書き換えないようにするため。
+   */
+  let sessionId = 0
+
+  /**
    * 本の一覧をバックエンドから取得して books に入れる。
    * keyword を指定すると、タイトルか著者にその文字列を含む本だけを取得する（空なら全件）。
    * 失敗したときは books を変えずに errorMessage を設定する。
@@ -73,18 +81,25 @@ export function useBooks(options: UseBooksOptions = {}) {
    * @returns 登録に成功したかどうか（失敗時にフォームの入力を残すために使う）
    */
   async function addBook(input: BookInput): Promise<boolean> {
+    const session = sessionId
     isSaving.value = true
     try {
       const createdBook = await createBook(input)
+      // 待っている間にログアウトしていたら、結果は捨てる（false を返す）
+      if (session !== sessionId) return false
       // await の間に一覧が変わっている可能性があるので、待ったあとの books.value に足す
       books.value = [...books.value, createdBook]
       errorMessage.value = null
       return true
     } catch (error) {
+      if (session !== sessionId) return false
       reportError('本の追加に失敗しました', error)
       return false
     } finally {
-      isSaving.value = false
+      // ログアウト後は resetBooks が保存中を解除済み。ログインし直したあとの保存中を解除しないようにする
+      if (session === sessionId) {
+        isSaving.value = false
+      }
     }
   }
 
@@ -94,18 +109,24 @@ export function useBooks(options: UseBooksOptions = {}) {
    * @returns 更新に成功したかどうか（失敗時に編集中の入力を残すために使う）
    */
   async function editBook(id: string, input: BookInput): Promise<boolean> {
+    const session = sessionId
     isSaving.value = true
     try {
       const updatedBook = await updateBook(id, input)
+      // addBook と同じく、待っている間にログアウトしていたら結果は捨てる
+      if (session !== sessionId) return false
       // addBook と同じく、待ったあとの books.value で置き換える（並び順は変えない）
       books.value = books.value.map((book) => (book.id === id ? updatedBook : book))
       errorMessage.value = null
       return true
     } catch (error) {
+      if (session !== sessionId) return false
       reportError('本の更新に失敗しました', error)
       return false
     } finally {
-      isSaving.value = false
+      if (session === sessionId) {
+        isSaving.value = false
+      }
     }
   }
 
@@ -114,25 +135,31 @@ export function useBooks(options: UseBooksOptions = {}) {
    * 失敗したときは books を変えずに errorMessage を設定する。
    */
   async function removeBook(id: string): Promise<void> {
+    const session = sessionId
     try {
       await deleteBook(id)
+      // addBook と同じく、待っている間にログアウトしていたら結果は捨てる
+      if (session !== sessionId) return
       // addBook と同じく、待ったあとの books.value から取り除く
       books.value = books.value.filter((book) => book.id !== id)
       errorMessage.value = null
     } catch (error) {
+      if (session !== sessionId) return
       reportError('本の削除に失敗しました', error)
     }
   }
 
   /**
    * 一覧とエラーを空に戻す（ログアウトしたときに、前のユーザーの本を残さないために使う）。
-   * 取得中のものがあれば、その結果は捨てる。
+   * 取得中・保存中のものがあれば、その結果は捨てる（成功・失敗・401 とも）。
    */
   function resetBooks(): void {
     latestLoadId++
+    sessionId++
     books.value = []
     errorMessage.value = null
     isLoading.value = false
+    isSaving.value = false
   }
 
   return {
